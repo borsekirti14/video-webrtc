@@ -311,10 +311,20 @@ function deleteCamera(deviceId) {
     return true;
 }
 
+/*
+ * Remove the encrypted registry and all saved camera credentials.
+ */
+function clearCameras() {
+    fs.rmSync(CONFIG_FILE, {
+        force: true
+    });
+}
+
 module.exports = {
     saveCamera,
     getCamera,
     listCameras,
     deleteCamera,
+    clearCameras,
     generateDeviceId
 };

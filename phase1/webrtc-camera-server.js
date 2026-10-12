@@ -68,7 +68,8 @@ const {
 
 const {
     getCamera,
-    listCameras
+    listCameras,
+    clearCameras
 } = require("./camera-config");
 
 /* ================================================================
@@ -2407,6 +2408,68 @@ function handleCameraListRequest(
     );
 }
 
+function handleClearCamerasRequest(
+    payload,
+    userId
+) {
+
+    const sessionId =
+        safeString(
+            payload.sessionId
+        );
+
+    if (
+        !sessionId
+    ) {
+
+        console.warn(
+            "[CAMERA CLEAR] missing sessionId"
+        );
+
+        return;
+    }
+
+    for (
+        const activeSessionId
+        of sessions.keys()
+    ) {
+
+        stopSession(
+            activeSessionId,
+            "camera-registry-cleared"
+        );
+    }
+
+    for (
+        const streamKey
+        of lanStreams.keys()
+    ) {
+
+        stopLanStream(
+            streamKey,
+            "camera-registry-cleared"
+        );
+    }
+
+    clearCameras();
+
+    publishJson(
+        topicFor(
+            userId,
+            CAMERA_LIST_RESPONSE_PREFIX,
+            sessionId
+        ),
+        {
+            sessionId,
+            action: "cameras-cleared"
+        }
+    );
+
+    console.log(
+        `[CAMERA CLEAR] registry cleared on request from ${userId}`
+    );
+}
+
 /* ================================================================
  * MQTT MESSAGE HANDLER
  * ================================================================ */
@@ -2466,6 +2529,16 @@ async function handleMqttMessage(
             ) {
 
                 handleStop(
+                    payload,
+                    topicUserId
+                );
+
+            } else if (
+                payload.action ===
+                "clear-cameras"
+            ) {
+
+                handleClearCamerasRequest(
                     payload,
                     topicUserId
                 );
@@ -2535,23 +2608,46 @@ async function handleMqttMessage(
             topicUserId
         ) {
 
-            publishJson(
-                topicFor(
-                    topicUserId,
-                    OFFER_TOPIC_PREFIX,
-                    sessionId
-                ),
-                {
-                    sessionId,
+            if (
+                payload.action ===
+                "clear-cameras"
+            ) {
 
-                    type:
-                        "error",
+                publishJson(
+                    topicFor(
+                        topicUserId,
+                        CAMERA_LIST_RESPONSE_PREFIX,
+                        sessionId
+                    ),
+                    {
+                        sessionId,
+                        action: "camera-clear-failed",
+                        error:
+                            error.message ||
+                            "Unable to clear camera data"
+                    }
+                );
 
-                    error:
-                        error.message ||
-                        "WebRTC server error"
-                }
-            );
+            } else {
+
+                publishJson(
+                    topicFor(
+                        topicUserId,
+                        OFFER_TOPIC_PREFIX,
+                        sessionId
+                    ),
+                    {
+                        sessionId,
+
+                        type:
+                            "error",
+
+                        error:
+                            error.message ||
+                            "WebRTC server error"
+                    }
+                );
+            }
 
             stopSession(
                 sessionId,

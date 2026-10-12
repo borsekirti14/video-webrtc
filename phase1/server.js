@@ -10,7 +10,8 @@ const {
 const {
     saveCamera,
     listCameras,
-    deleteCamera
+    deleteCamera,
+    clearCameras
 } = require("./camera-config");
 
 const app = express();
@@ -261,6 +262,39 @@ app.get(
             });
 
         } catch (err) {
+
+            res.status(500).json({
+                success: false,
+                error: err.message
+            });
+        }
+    }
+);
+
+/*
+ * ============================================================
+ * CLEAR REGISTERED CAMERAS
+ * ============================================================
+ */
+
+app.delete(
+    "/api/cameras",
+    (req, res) => {
+
+        try {
+
+            clearCameras();
+
+            res.json({
+                success: true
+            });
+
+        } catch (err) {
+
+            console.error(
+                "DELETE /api/cameras:",
+                err
+            );
 
             res.status(500).json({
                 success: false,
