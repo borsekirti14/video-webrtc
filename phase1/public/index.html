@@ -240,20 +240,12 @@ function getLanStreamBaseUrl() {
 const MQTT_USERNAME = "smartnode.kirti@gmail.com";
 const MQTT_PASSWORD = "1234";
 
-const REQUEST_TOPIC =
-  "smartnode/test/webrtc/request";
-
-const OFFER_PREFIX =
-  "smartnode/test/webrtc/offer";
-
-const ANSWER_PREFIX =
-  "smartnode/test/webrtc/answer";
-
-const CAMERA_LIST_REQUEST_TOPIC =
-  "smartnode/test/webrtc/cameras/request";
-
-const CAMERA_LIST_RESPONSE_PREFIX =
-  "smartnode/test/webrtc/cameras/response";
+let mqttUserId = "";
+let REQUEST_TOPIC = "";
+let OFFER_PREFIX = "";
+let ANSWER_PREFIX = "";
+let CAMERA_LIST_REQUEST_TOPIC = "";
+let CAMERA_LIST_RESPONSE_PREFIX = "";
 
 /* ============================================================
  * SESSION
@@ -268,6 +260,13 @@ function createSessionId() {
 let sessionId = createSessionId();
 
 function updateSessionTopics() {
+  const topicRoot = `${encodeURIComponent(mqttUserId)}/webrtc`;
+
+  REQUEST_TOPIC = `${topicRoot}/request`;
+  OFFER_PREFIX = `${topicRoot}/offer`;
+  ANSWER_PREFIX = `${topicRoot}/answer`;
+  CAMERA_LIST_REQUEST_TOPIC = `${topicRoot}/cameras/request`;
+  CAMERA_LIST_RESPONSE_PREFIX = `${topicRoot}/cameras/response`;
   OFFER_TOPIC = `${OFFER_PREFIX}/${sessionId}`;
   ANSWER_TOPIC = `${ANSWER_PREFIX}/${sessionId}`;
   CAMERA_LIST_RESPONSE_TOPIC =
@@ -277,8 +276,6 @@ function updateSessionTopics() {
 let OFFER_TOPIC = "";
 let ANSWER_TOPIC = "";
 let CAMERA_LIST_RESPONSE_TOPIC = "";
-
-updateSessionTopics();
 
 /* ============================================================
  * DOM
@@ -403,6 +400,8 @@ async function login() {
   loginStatus.className = "status";
 
   try {
+    mqttUserId = id;
+
     const response = await fetch(LOGIN_URL, {
       method: "POST",
       credentials: "omit",
@@ -459,6 +458,7 @@ async function login() {
 
   } catch (error) {
     loggedIn = false;
+    mqttUserId = "";
     authToken = "";
     sessionStorage.removeItem("smartnodeAuthToken");
 
@@ -481,6 +481,7 @@ async function logout() {
   }
 
   loggedIn = false;
+  mqttUserId = "";
   authToken = "";
 
   sessionStorage.removeItem("smartnodeAuthToken");

@@ -56,30 +56,6 @@ const http = require("http");
 const mqtt = require("mqtt");
 const wrtc = require("wrtc");
 const { spawn } = require("child_process");
-const crypto = require("crypto");
-
-/* ------------------------------------------------
- * Remote (tunnel) access
- * ------------------------------------------------ */
-
-// Secret required for any request that arrives through the tunnel.
-// Set STREAM_TOKEN in .env  (openssl rand -hex 24)
-const STREAM_TOKEN =
-    process.env.STREAM_TOKEN || "";
-
-// Retained MQTT topic that carries the current tunnel URL.
-const TUNNEL_URL_TOPIC =
-    "smartnode/test/webrtc/tunnel/url";
-
-// Fixed public URL of your named Cloudflare tunnel, e.g.
-// TUNNEL_PUBLIC_URL=https://cam.yourdomain.com
-// When set, the Pi does NOT start its own quick tunnel.
-const TUNNEL_PUBLIC_URL =
-    (process.env.TUNNEL_PUBLIC_URL || "").replace(/\/+$/, "");
-
-let tunnelProc = null;
-let lastTunnelUrl = TUNNEL_PUBLIC_URL;
-let tunnelStopping = false;
 
 const {
     RTCPeerConnection,
@@ -114,19 +90,19 @@ const MQTT_PASSWORD =
  * ------------------------------------------------ */
 
 const REQUEST_TOPIC =
-    "smartnode/test/webrtc/request";
+    "webrtc/request";
 
 const OFFER_TOPIC_PREFIX =
-    "smartnode/test/webrtc/offer";
+    "webrtc/offer";
 
 const ANSWER_TOPIC_PREFIX =
-    "smartnode/test/webrtc/answer";
+    "webrtc/answer";
 
 const CAMERA_LIST_REQUEST_TOPIC =
-    "smartnode/test/webrtc/cameras/request";
+    "webrtc/cameras/request";
 
 const CAMERA_LIST_RESPONSE_PREFIX =
-    "smartnode/test/webrtc/cameras/response";
+    "webrtc/cameras/response";
 
 /* ------------------------------------------------
  * Internal HTTP server
@@ -242,16 +218,6 @@ if (TURN_HOST && TURN_USERNAME && TURN_PASSWORD) {
     );
 }
 
-/* ------------------------------------------------
- * WebRTC Port Configuration
- * ------------------------------------------------ */
-
-// Note: wrtc library doesn't support fixed ports
-// We'll use a workaround with multiple PeerConnections
-// and monitor which ports are actually used
-const PREFERRED_UDP_PORT_MIN = 50000;
-const PREFERRED_UDP_PORT_MAX = 50100;
-
 /* ================================================================
  * GLOBAL STATE
  * ================================================================ */
@@ -290,11 +256,51 @@ function safeString(value) {
 }
 
 function topicFor(
+    userId,
     prefix,
     sessionId
 ) {
 
-    return `${prefix}/${sessionId}`;
+    return `${userId}/${prefix}/${sessionId}`;
+}
+
+function userIdFromTopic(
+    topic,
+    suffix,
+    hasSessionId = false
+) {
+
+    const topicParts =
+        topic.split("/");
+
+    const suffixParts =
+        suffix.split("/");
+
+    if (
+        topicParts.length !==
+        suffixParts.length + 1 + Number(hasSessionId)
+    ) {
+        return "";
+    }
+
+    if (
+        !topicParts[0] ||
+        suffixParts.some(
+            (part, index) =>
+                topicParts[index + 1] !== part
+        )
+    ) {
+        return "";
+    }
+
+    if (
+        hasSessionId &&
+        !topicParts[topicParts.length - 1]
+    ) {
+        return "";
+    }
+
+    return topicParts[0];
 }
 
 function redactRtspUrl(url) {
@@ -441,52 +447,6 @@ function isAllowedLanClient(
 
     return isPrivateIPv4(
         remoteAddress
-    );
-}
-
-/*
- * Requests that come through cloudflared reach Node from 127.0.0.1
- * (and normally carry Cloudflare headers). They must present the token.
- */
-function isTunnelRequest(req) {
-
-    const ip =
-        normalizeRemoteAddress(
-            req.socket.remoteAddress
-        );
-
-    return (
-        ip === "127.0.0.1" ||
-        Boolean(
-            req.headers["cf-connecting-ip"] ||
-            req.headers["cf-ray"]
-        )
-    );
-}
-
-function hasValidToken(req) {
-
-    if (!STREAM_TOKEN) {
-        return false; // fail closed
-    }
-
-    const url =
-        new URL(
-            req.url,
-            "http://localhost"
-        );
-
-    const given =
-        Buffer.from(
-            url.searchParams.get("token") || ""
-        );
-
-    const expected =
-        Buffer.from(STREAM_TOKEN);
-
-    return (
-        given.length === expected.length &&
-        crypto.timingSafeEqual(given, expected)
     );
 }
 
@@ -1323,7 +1283,8 @@ async function logServerIcePairs(session) {
 
 async function createWebRtcSession(
     sessionId,
-    camera
+    camera,
+    userId
 ) {
 
     if (
@@ -1395,6 +1356,8 @@ async function createWebRtcSession(
     const session = {
 
         sessionId,
+
+        userId,
 
         cameraId:
             camera.deviceId,
@@ -1775,6 +1738,7 @@ async function createWebRtcSession(
      */
     publishJson(
         topicFor(
+            session.userId,
             OFFER_TOPIC_PREFIX,
             sessionId
         ),
@@ -1859,7 +1823,8 @@ async function createWebRtcSession(
  * ================================================================ */
 
 async function handleStart(
-    payload
+    payload,
+    userId
 ) {
 
     const sessionId =
@@ -1951,7 +1916,8 @@ async function handleStart(
 
     await createWebRtcSession(
         sessionId,
-        effectiveCamera
+        effectiveCamera,
+        userId
     );
 }
 
@@ -1964,7 +1930,8 @@ async function handleStart(
  * ================================================================ */
 
 async function handleAnswer(
-    payload
+    payload,
+    userId
 ) {
 
     console.log(
@@ -1995,6 +1962,17 @@ async function handleAnswer(
 
         console.warn(
             `[ANSWER] session not found: ${sessionId}`
+        );
+
+        return;
+    }
+
+    if (
+        session.userId !== userId
+    ) {
+
+        console.warn(
+            `[ANSWER] user mismatch for session: ${sessionId}`
         );
 
         return;
@@ -2288,7 +2266,8 @@ async function handleAnswer(
  * ================================================================ */
 
 function handleStop(
-    payload
+    payload,
+    userId
 ) {
 
     const sessionId =
@@ -2299,6 +2278,23 @@ function handleStop(
     if (
         !sessionId
     ) {
+
+        return;
+    }
+
+    const session =
+        sessions.get(
+            sessionId
+        );
+
+    if (
+        !session ||
+        session.userId !== userId
+    ) {
+
+        console.warn(
+            `[STOP] user mismatch or unknown session: ${sessionId}`
+        );
 
         return;
     }
@@ -2368,7 +2364,8 @@ function safeCameraForBrowser(
  * ================================================================ */
 
 function handleCameraListRequest(
-    payload
+    payload,
+    userId
 ) {
 
     const sessionId =
@@ -2395,6 +2392,7 @@ function handleCameraListRequest(
 
     publishJson(
         topicFor(
+            userId,
             CAMERA_LIST_RESPONSE_PREFIX,
             sessionId
         ),
@@ -2417,6 +2415,9 @@ async function handleMqttMessage(
     topic,
     message
 ) {
+
+    const topicUserId =
+        topic.split("/")[0];
 
     let payload;
 
@@ -2443,8 +2444,10 @@ async function handleMqttMessage(
          * START / STOP
          */
         if (
-            topic ===
-            REQUEST_TOPIC
+            userIdFromTopic(
+                topic,
+                REQUEST_TOPIC
+            )
         ) {
 
             if (
@@ -2453,7 +2456,8 @@ async function handleMqttMessage(
             ) {
 
                 await handleStart(
-                    payload
+                    payload,
+                    topicUserId
                 );
 
             } else if (
@@ -2462,7 +2466,8 @@ async function handleMqttMessage(
             ) {
 
                 handleStop(
-                    payload
+                    payload,
+                    topicUserId
                 );
 
             } else {
@@ -2480,13 +2485,16 @@ async function handleMqttMessage(
          * ANSWER
          */
         if (
-            topic.startsWith(
-                ANSWER_TOPIC_PREFIX + "/"
+            userIdFromTopic(
+                topic,
+                ANSWER_TOPIC_PREFIX,
+                true
             )
         ) {
 
             await handleAnswer(
-                payload
+                payload,
+                topicUserId
             );
 
             return;
@@ -2496,12 +2504,15 @@ async function handleMqttMessage(
          * CAMERA LIST
          */
         if (
-            topic ===
-            CAMERA_LIST_REQUEST_TOPIC
+            userIdFromTopic(
+                topic,
+                CAMERA_LIST_REQUEST_TOPIC
+            )
         ) {
 
             handleCameraListRequest(
-                payload
+                payload,
+                topicUserId
             );
 
             return;
@@ -2520,11 +2531,13 @@ async function handleMqttMessage(
             );
 
         if (
-            sessionId
+            sessionId &&
+            topicUserId
         ) {
 
             publishJson(
                 topicFor(
+                    topicUserId,
                     OFFER_TOPIC_PREFIX,
                     sessionId
                 ),
@@ -2584,8 +2597,6 @@ mqttClient.on(
     "connect",
     () => {
 
-        publishTunnelUrl();
-
         console.log(
             "================================="
         );
@@ -2609,11 +2620,11 @@ mqttClient.on(
 
         mqttClient.subscribe(
             [
-                REQUEST_TOPIC,
+                "+/" + REQUEST_TOPIC,
 
-                `${ANSWER_TOPIC_PREFIX}/+`,
+                "+/" + ANSWER_TOPIC_PREFIX + "/+",
 
-                CAMERA_LIST_REQUEST_TOPIC
+                "+/" + CAMERA_LIST_REQUEST_TOPIC
             ],
             {
                 qos: 0
@@ -2638,135 +2649,22 @@ mqttClient.on(
 
                 console.log(
                     " ",
-                    REQUEST_TOPIC
+                    "+/" + REQUEST_TOPIC
                 );
 
                 console.log(
                     " ",
-                    `${ANSWER_TOPIC_PREFIX}/+`
+                    "+/" + ANSWER_TOPIC_PREFIX + "/+"
                 );
 
                 console.log(
                     " ",
-                    CAMERA_LIST_REQUEST_TOPIC
+                    "+/" + CAMERA_LIST_REQUEST_TOPIC
                 );
             }
         );
     }
 );
-
-/* ================================================================
- * CLOUDFLARE QUICK TUNNEL
- * ================================================================ */
-
-function publishTunnelUrl(url = lastTunnelUrl) {
-
-    if (!mqttClient || !mqttClient.connected) {
-        return;
-    }
-
-    mqttClient.publish(
-        TUNNEL_URL_TOPIC,
-        JSON.stringify({
-            url,
-            ts: Date.now()
-        }),
-        {
-            qos: 1,
-            retain: true
-        }
-    );
-
-    console.log(
-        "[TUNNEL] published URL:",
-        url || "(cleared)"
-    );
-}
-
-function startTunnel() {
-
-    if (TUNNEL_PUBLIC_URL) {
-
-        console.log(
-            "[TUNNEL] using fixed public URL:",
-            TUNNEL_PUBLIC_URL
-        );
-
-        // published to MQTT from the connect handler
-        publishTunnelUrl();
-        return;
-    }
-
-    if (tunnelStopping) {
-        return;
-    }
-
-    console.log("[TUNNEL] starting cloudflared...");
-
-    tunnelProc = spawn(
-        "cloudflared",
-        [
-            "tunnel",
-            "--no-autoupdate",
-            "--url",
-            `http://localhost:${LAN_STREAM_PORT}`
-        ]
-    );
-
-    const onData = data => {
-
-        const m =
-            data
-                .toString()
-                .match(
-                    /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/
-                );
-
-        if (m && m[0] !== lastTunnelUrl) {
-
-            lastTunnelUrl = m[0];
-
-            console.log(
-                "[TUNNEL] URL:",
-                lastTunnelUrl
-            );
-
-            publishTunnelUrl();
-        }
-    };
-
-    tunnelProc.stdout.on("data", onData);
-    tunnelProc.stderr.on("data", onData); // cloudflared logs to stderr
-
-    tunnelProc.on("error", error => {
-
-        console.error(
-            "[TUNNEL] spawn error:",
-            error.message
-        );
-    });
-
-    tunnelProc.on("exit", code => {
-
-        console.log(
-            "[TUNNEL] exited code=" + code
-        );
-
-        lastTunnelUrl = "";
-        publishTunnelUrl("");   // clear stale retained URL
-
-        if (!tunnelStopping) {
-
-            console.log(
-                "[TUNNEL] restarting in 5s"
-            );
-
-            setTimeout(startTunnel, 5000);
-        }
-    });
-}
-
-startTunnel();
 
 mqttClient.on(
     "reconnect",
@@ -4010,13 +3908,10 @@ const lanStreamServer =
                 ).pathname;
 
             /*
-             * LAN clients: private IP.
-             * Tunnel clients: must present STREAM_TOKEN.
+             * LAN clients: private IP only.
              */
             const allowed =
-                isTunnelRequest(req)
-                    ? hasValidToken(req)
-                    : isAllowedLanClient(req);
+                isAllowedLanClient(req);
 
             if (!allowed) {
 
@@ -4194,19 +4089,6 @@ function shutdown(
     console.log(
         `[SHUTDOWN] ${signal}`
     );
-
-    tunnelStopping = true;
-
-    if (!TUNNEL_PUBLIC_URL) {
-
-        try {
-            publishTunnelUrl("");
-        } catch (error) {}
-
-        try {
-            if (tunnelProc) tunnelProc.kill();
-        } catch (error) {}
-    }
 
     /*
      * Stop WebRTC sessions.

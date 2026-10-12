@@ -15,7 +15,7 @@ const {
 
 const app = express();
 
-const PORT =
+const PORT = 
     Number(process.env.PORT || 8080);
 
 const WEBRTC_INTERNAL_URL =
