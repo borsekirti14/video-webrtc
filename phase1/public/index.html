@@ -1060,8 +1060,9 @@ function renderRegisteredCameras(list) {
 
     const meta = document.createElement("div");
     meta.className = "meta";
+    const brandPrefix = camera.brand || camera.manufacturer ? `Brand: ${camera.brand || camera.manufacturer} | ` : "";
     meta.textContent =
-      `Device ID: ${camera.deviceId || "unknown"} | ` +
+      `${brandPrefix}Device ID: ${camera.deviceId || "unknown"} | ` +
       `Channel: ${camera.channel || 1} | ` +
       `Subtype: ${camera.subtype ?? 0} | ` +
       `RTSP: ${camera.rtsp ? "Yes" : "No"} | ` +
@@ -1198,8 +1199,9 @@ function renderDiscoveredDevices(allDevices) {
 
     const meta = document.createElement("div");
     meta.className = "meta";
+    const brandPrefix = device.brand || device.manufacturer ? `Brand: ${device.brand || device.manufacturer} | ` : "";
     meta.textContent =
-      `${device.type || "unknown"} | ` +
+      `${brandPrefix}${device.type || "unknown"} | ` +
       `ONVIF: ${device.onvif ? "Yes" : "No"} | ` +
       `RTSP: ${device.rtsp ? "Yes" : "No"} | ` +
       `Ports: ${(device.ports || []).join(", ") || "none"}`;

@@ -200,6 +200,10 @@ function saveCamera({
             device.type ||
             "camera",
 
+        brand:
+            device.brand ||
+            "",
+
         manufacturer:
             device.manufacturer ||
             "",
@@ -236,6 +240,14 @@ function saveCamera({
         rtspPath:
             device.rtspPath ||
             null,
+
+        rtspProfile:
+            device.rtspProfile ||
+            null,
+
+        ports:
+            device.ports ||
+            [],
 
         onvif:
             Boolean(device.onvif),

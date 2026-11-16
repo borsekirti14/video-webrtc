@@ -444,6 +444,36 @@ async function scan() {
     d.scopes = d.scopes || [];
     d.capabilities = d.capabilities || [];
     d.xaddrs = d.xaddrs || [];
+
+    const text = [
+      d.manufacturer,
+      d.model,
+      ...(d.scopes || [])
+    ].join(" ").toLowerCase();
+
+    const ports = d.ports || [];
+
+    if (/prama/i.test(text)) {
+      d.brand = "prama";
+      if (!d.manufacturer) d.manufacturer = "Prama";
+    } else if (/hikvision|hilook|ezviz/i.test(text)) {
+      d.brand = "hikvision";
+      if (!d.manufacturer) d.manufacturer = "Hikvision";
+    } else if (/dahua|amcrest|imou|cp[\s_-]?plus/i.test(text)) {
+      d.brand = /cp[\s_-]?plus/i.test(text) ? "cp plus" : "dahua";
+      if (!d.manufacturer) d.manufacturer = "Dahua";
+    } else if (/uniview|unv|uniarch/i.test(text)) {
+      d.brand = "uniview";
+      if (!d.manufacturer) d.manufacturer = "Uniview";
+    } else if (ports.includes(8000) && !ports.includes(37777)) {
+      d.brand = "prama";
+      if (!d.manufacturer) d.manufacturer = "Prama/Hikvision";
+    } else if (ports.includes(37777)) {
+      d.brand = "dahua";
+      if (!d.manufacturer) d.manufacturer = "Dahua";
+    } else {
+      d.brand = "";
+    }
   }
 
   return candidates.sort((a,b) => a.ip.localeCompare(b.ip, undefined, {numeric:true}));

@@ -247,27 +247,43 @@ function buildRtspUrl(
      * --------------------------------------------------------
      */
 
+    const isHik =
+        /prama|hikvision|hik|hilook|ezviz/i.test(type) ||
+        device.ports?.includes?.(8000);
+
+    const isDahua =
+        /dahua|cp[\s_-]?plus|cpplus|cp-plus|amcrest|lorex|imou|honeywell/i.test(type) ||
+        device.ports?.includes?.(37777);
+
+    const channel =
+        Number(
+            device.channel || 1
+        );
+
+    const subtype =
+        Number(
+            device.subtype ?? 0
+        );
+
+    const port =
+        Number(
+            device.rtspPort || 554
+        );
+
+    if (isHik) {
+        return (
+            `rtsp://${user}:${pass}` +
+            `@${device.ip}:${port}` +
+            `/Streaming/Channels/${channel * 100 + (subtype === 0 ? 1 : 2)}`
+        );
+    }
+
     if (
+        isDahua ||
         type.includes("dahua") ||
         type.includes("nvr") ||
-        device.ports?.includes?.(37777)||
-    device.rtsp === true
+        device.ports?.includes?.(37777)
     ) {
-        const channel =
-            Number(
-                device.channel || 1
-            );
-
-        const subtype =
-            Number(
-                device.subtype ?? 0
-            );
-
-        const port =
-            Number(
-                device.rtspPort || 554
-            );
-
         return (
             `rtsp://${user}:${pass}` +
             `@${device.ip}:${port}` +
