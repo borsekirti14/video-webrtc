@@ -38,6 +38,20 @@ const CANDIDATES = [
         build: (ch, s) => `/h264/ch${ch}/${s === 0 ? "main" : "sub"}/av_stream`
     },
     {
+        id: "hikvision-isapi",
+        brand: "prama",
+        brands: ["hikvision", "hik", "prama"],
+        ports: [8000],
+        build: (ch, s) => `/ISAPI/Streaming/Channels/${ch * 100 + (s === 0 ? 1 : 2)}`
+    },
+    {
+        id: "hikvision-simple",
+        brand: "prama",
+        brands: ["hikvision", "hik", "prama"],
+        ports: [8000],
+        build: (ch, s) => `/Streaming/Channels/${ch}`
+    },
+    {
         id: "uniview",
         brand: "uniview",
         brands: ["uniview", "unv", "uniarch"],
@@ -359,8 +373,6 @@ async function resolveRtsp(device, username, password) {
 
         if (r.reason === "auth") {
             authFailCount++;
-            // If both top candidates returned auth failure, credentials are definitively wrong
-            if (authFailCount >= 2) return authFail(tried);
         }
 
         // If alternate stream is defined and main failed, test alternate stream (e.g. sub if main failed)
