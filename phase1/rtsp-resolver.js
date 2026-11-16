@@ -156,7 +156,21 @@ function orderedCandidates(device) {
 }
 
 function rtspUrlFor(ip, port, user, pass, path) {
-    return `rtsp://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${ip}:${port}${path}`;
+    // IMPORTANT: Do NOT use encodeURIComponent on the password.
+    // ffmpeg's RTSP URL parser takes the LAST '@' as the credential/host
+    // separator, so a raw '@' in the password is handled correctly.
+    // If we encode '@' as '%40', ffmpeg passes the literal string '%40' to
+    // its Digest MD5 computation instead of decoding it first -- the camera
+    // receives a wrong hash and returns 401 for every path.
+    // We only encode ':' (which would split user:pass prematurely) and '%'
+    // (to avoid accidental double-decode of any percent sequence in the password).
+    const encUser = encodeURIComponent(user);
+    const encPass = String(pass)
+        .replace(/%/g, '%25')   // encode literal % first to avoid double-encoding
+        .replace(/:/g, '%3A');  // colon would split user:pass parsing
+    // All other special chars (@ # ? & = space etc.) are left raw;
+    // ffmpeg RTSP handles them correctly when they appear before the last @.
+    return `rtsp://${encUser}:${encPass}@${ip}:${port}${path}`;
 }
 
 function checkPort(ip, port, timeout = 2000) {
@@ -308,9 +322,10 @@ async function resolveRtsp(device, username, password) {
 
     /* 2. try custom URL first if supplied */
     if (device.rtspUrl) {
+        const encPass = String(password).replace(/%/g, '%25').replace(/:/g, '%3A');
         const url = String(device.rtspUrl)
             .replace("{username}", encodeURIComponent(username))
-            .replace("{password}", encodeURIComponent(password));
+            .replace("{password}", encPass);
         const r = await probeUrl(url);
         tried.push({ id: "custom", ok: r.ok, reason: r.reason });
         if (r.ok) {
@@ -456,9 +471,10 @@ function buildRtspUrl(device) {
 
     // 1. Explicit full custom URL
     if (device.rtspUrl) {
+        const encPass = String(password).replace(/%/g, '%25').replace(/:/g, '%3A');
         return String(device.rtspUrl)
             .replace("{username}", encodeURIComponent(username))
-            .replace("{password}", encodeURIComponent(password));
+            .replace("{password}", encPass);
     }
 
     // 2. Explicit or saved rtspPath
