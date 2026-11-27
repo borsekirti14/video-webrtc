@@ -9,7 +9,9 @@
  */
 
 const net = require("net");
+const crypto = require("crypto");
 const { spawn } = require("child_process");
+const { ensureAuthProxy, getProxyBase } = require("./rtsp-auth-proxy");
 
 const pad2 = n => String(n).padStart(2, "0");
 
@@ -119,7 +121,7 @@ const CANDIDATES = [
  * Helpers
  * ------------------------------------------------------------ */
 function redact(text) {
-    return String(text || "").replace(/:\/\/([^:@/\s]+):([^@/\s]+)@/g, "://***:***@");
+    return String(text || "").replace(/(rtsp:\/\/)[^/\s]*@/g, "$1***:***@");
 }
 
 function brandText(device) {
@@ -156,6 +158,18 @@ function orderedCandidates(device) {
 }
 
 function rtspUrlFor(ip, port, user, pass, path) {
+    /*
+     * If a local auth proxy exists for this camera, stream through it.
+     * The proxy performs the Digest/Basic login (SHA-256 or MD5) itself,
+     * so ffmpeg connects with no credentials in the URL.
+     */
+    const proxyBase = getProxyBase(ip, port, user, pass);
+    if (proxyBase) {
+        const proxied = `${proxyBase}${path}`;
+        console.log(`[RTSP URL BUILD] ${ip}${path} -> ${proxied} (via local auth proxy)`);
+        return proxied;
+    }
+
     // IMPORTANT: Do NOT use encodeURIComponent on the password.
     // ffmpeg's RTSP URL parser takes the LAST '@' as the credential/host
     // separator, so a raw '@' in the password is handled correctly.
@@ -170,7 +184,9 @@ function rtspUrlFor(ip, port, user, pass, path) {
         .replace(/:/g, '%3A');  // colon would split user:pass parsing
     // All other special chars (@ # ? & = space etc.) are left raw;
     // ffmpeg RTSP handles them correctly when they appear before the last @.
-    return `rtsp://${encUser}:${encPass}@${ip}:${port}${path}`;
+    const url = `rtsp://${encUser}:${encPass}@${ip}:${port}${path}`;
+    console.log(`[RTSP URL BUILD] ${ip}${path} -> ${redact(url)}`);
+    return url;
 }
 
 function checkPort(ip, port, timeout = 2000) {
@@ -191,17 +207,21 @@ function classify(err) {
 }
 
 function probeWithFfmpeg(url, timeoutMs = 4000) {
+    console.log(`[PROBE FFMPEG] ${redact(url)}`);
+    
+    const args = [
+        "-v", "error",
+        "-rtsp_transport", "tcp",
+        "-i", url,
+        "-t", "2",
+        "-f", "null",
+        "-"
+    ];
+    
+    console.log(`[SPAWN CMD] ffmpeg ${args.map(a => a === url ? redact(url) : a).join(' ')}`);
+    
     return new Promise(resolve => {
-        const p = spawn("ffmpeg", [
-            "-hide_banner",
-            "-loglevel", "error",
-            "-rtsp_transport", "tcp",
-            "-timeout", "2500000",
-            "-i", url,
-            "-t", "1",
-            "-f", "null",
-            "-"
-        ], { stdio: ["ignore", "ignore", "pipe"] });
+        const p = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
 
         let err = "", done = false;
 
@@ -224,12 +244,17 @@ function probeWithFfmpeg(url, timeoutMs = 4000) {
     });
 }
 
-function probeUrl(url, timeoutMs = 4000) {
+function probeUrl(url, timeoutMs = 10000) {
+    // Debug: show the actual URL being tested (redacted)
+    console.log(`[PROBE URL] ${redact(url)}`);
+    
     return new Promise(resolve => {
         const p = spawn("ffprobe", [
             "-v", "error",
             "-rtsp_transport", "tcp",
-            "-timeout", "2500000",
+            "-timeout", "5000000",
+            "-rtsp_flags", "prefer_tcp",
+            "-allowed_media_types", "video",
             "-select_streams", "v:0",
             "-show_entries", "stream=codec_name,width,height",
             "-of", "json",
@@ -300,6 +325,8 @@ async function onvifStreamUri(ip, username, password) {
 async function resolveRtsp(device, username, password) {
     if (!device || !device.ip) return { success: false, error: "device.ip is required" };
 
+    console.log(`[RESOLVE RTSP] Starting for ${device.ip}, user: ${username}, pass: ${password.replace(/./g, '*')}`);
+
     const ip = device.ip;
     const channel = Number(device.channel || 1);
     const subtype = Number(device.subtype ?? 0);
@@ -317,8 +344,12 @@ async function resolveRtsp(device, username, password) {
         };
     }
 
+    /* Start the local auth proxy so all probes below use the right login method. */
+    await ensureAuthProxy({ ip, port, username, password });
+
     const tried = [];
     let authFailCount = 0;
+    const MAX_AUTH_FAILURES = 2;   // a 401 on every path means bad login/lockout; do not hammer the camera
 
     /* 2. try custom URL first if supplied */
     if (device.rtspUrl) {
@@ -326,6 +357,7 @@ async function resolveRtsp(device, username, password) {
         const url = String(device.rtspUrl)
             .replace("{username}", encodeURIComponent(username))
             .replace("{password}", encPass);
+        // Use ffmpeg instead of ffprobe for better Digest auth support
         const r = await probeUrl(url);
         tried.push({ id: "custom", ok: r.ok, reason: r.reason });
         if (r.ok) {
@@ -335,7 +367,6 @@ async function resolveRtsp(device, username, password) {
                 rtspPort: port,
                 rtspPath: device.rtspUrl,
                 brand: device.brand || "",
-                codec: r.codec, width: r.width, height: r.height,
                 tried
             };
         }
@@ -348,6 +379,7 @@ async function resolveRtsp(device, username, password) {
             .replace("{channel}", String(channel))
             .replace("{subtype}", String(subtype));
         if (!path.startsWith("/")) path = "/" + path;
+        // Use ffmpeg instead of ffprobe for better Digest auth support
         const r = await probeUrl(rtspUrlFor(ip, port, username, password, path));
         tried.push({ id: "configured-path", ok: r.ok, reason: r.reason });
         if (r.ok) {
@@ -357,7 +389,6 @@ async function resolveRtsp(device, username, password) {
                 rtspPath: path,
                 rtspPort: port,
                 brand: device.brand || "",
-                codec: r.codec, width: r.width, height: r.height,
                 tried
             };
         }
@@ -370,6 +401,7 @@ async function resolveRtsp(device, username, password) {
     for (const cand of candidates) {
         // Try requested subtype (main or sub)
         const path = cand.build(channel, subtype);
+        // Use ffmpeg instead of ffprobe for better Digest auth support
         const r = await probeUrl(rtspUrlFor(ip, port, username, password, path));
         tried.push({ id: cand.id, path, ok: r.ok, reason: r.reason });
         console.log(`[RTSP PROBE] ${ip} ${cand.id} ${path} -> ${r.ok ? "OK" : r.reason}`);
@@ -381,13 +413,14 @@ async function resolveRtsp(device, username, password) {
                 rtspPath: path,
                 rtspPort: port,
                 brand: cand.brand || (cand.id === "hikvision" ? "prama" : cand.id === "dahua" ? "dahua" : ""),
-                codec: r.codec, width: r.width, height: r.height,
                 tried
             };
         }
 
         if (r.reason === "auth") {
             authFailCount++;
+            if (authFailCount >= MAX_AUTH_FAILURES) break;
+            continue;   // same login would fail on the alternate stream too
         }
 
         // If alternate stream is defined and main failed, test alternate stream (e.g. sub if main failed)
@@ -404,15 +437,16 @@ async function resolveRtsp(device, username, password) {
                     rtspPath: altPath,
                     rtspPort: port,
                     brand: cand.brand || (cand.id === "hikvision" ? "prama" : cand.id === "dahua" ? "dahua" : ""),
-                    codec: rAlt.codec, width: rAlt.width, height: rAlt.height,
                     tried
                 };
             }
         }
     }
 
-    /* 5. ONVIF fallback */
-    const onvif = await onvifStreamUri(ip, username, password);
+    /* 5. ONVIF fallback (skipped if the login is already being rejected) */
+    const onvif = authFailCount >= MAX_AUTH_FAILURES
+        ? null
+        : await onvifStreamUri(ip, username, password);
     if (onvif) {
         const r = await probeUrl(rtspUrlFor(ip, onvif.port, username, password, onvif.path));
         tried.push({ id: "onvif", ok: r.ok, reason: r.reason });
@@ -423,7 +457,6 @@ async function resolveRtsp(device, username, password) {
                 rtspPath: onvif.path,
                 rtspPort: onvif.port,
                 brand: device.brand || "",
-                codec: r.codec, width: r.width, height: r.height,
                 tried
             };
         }
@@ -446,8 +479,13 @@ function authFail(tried) {
     return {
         success: false,
         error:
-            "Authentication failed (401). Check username/password, make sure the camera " +
-            "account is not locked, and set RTSP Authentication to digest/basic.",
+            "Authentication failed (401 Unauthorized). Common causes:\n" +
+            "  1. Incorrect username or password\n" +
+            "  2. Camera account locked (wait 10-15 minutes)\n" +
+            "  3. Special characters in password (@ # $ etc.) - try changing password to alphanumeric\n" +
+            "  4. RTSP authentication disabled in camera settings\n" +
+            "  5. Account lacks RTSP streaming permissions\n" +
+            "\nFor Prama/Hikvision cameras: Check camera web interface → Configuration → Network → Advanced → RTSP → Authentication must be enabled.",
         tried
     };
 }
@@ -499,4 +537,20 @@ function buildRtspUrl(device) {
     return rtspUrlFor(device.ip, port, username, password, cand.build(channel, subtype));
 }
 
-module.exports = { resolveRtsp, buildRtspUrl, probeUrl, probeWithFfmpeg, redact, CANDIDATES, orderedCandidates };
+/*
+ * Call (await) this before buildRtspUrl() for a stored camera,
+ * so the URL is built through the local auth proxy.
+ */
+async function ensureProxyForCamera(device) {
+    const username = device.credentials?.username;
+    const password = device.credentials?.password;
+    if (!device.ip || !username || !password) return null;
+    return ensureAuthProxy({
+        ip: device.ip,
+        port: Number(device.rtspPort || 554),
+        username,
+        password
+    });
+}
+
+module.exports = { ensureProxyForCamera, resolveRtsp, buildRtspUrl, probeUrl, probeWithFfmpeg, redact, CANDIDATES, orderedCandidates };

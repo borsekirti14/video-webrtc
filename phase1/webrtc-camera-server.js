@@ -63,7 +63,7 @@ const { RTCVideoSource } = wrtc.nonstandard;
 
 const { getCamera, listCameras, clearCameras } = require("./camera-config");
 
-const { resolveRtsp, buildRtspUrl } = require("./rtsp-resolver");
+const { resolveRtsp, buildRtspUrl, ensureProxyForCamera } = require("./rtsp-resolver");
 
 /* ================================================================
  * CONFIGURATION
@@ -238,7 +238,7 @@ function userIdFromTopic(topic, suffix, hasSessionId = false) {
 }
 
 function redactRtspUrl(url) {
-  return String(url || "").replace(/:\/\/([^:@/]+):([^@/]+)@/g, "://***:***@");
+  return String(url || "").replace(/(rtsp:\/\/)[^/\s]*@/g, "$1***:***@");
 }
 
 /* ================================================================
@@ -804,6 +804,7 @@ async function createWebRtcSession(sessionId, camera, userId) {
     stopSession(sessionId, "duplicate-session");
   }
 
+  await ensureProxyForCamera(camera);
   const rtspUrl = buildRtspUrl(camera);
 
   console.log(`[SESSION ${sessionId}] starting camera ${camera.ip}`);
@@ -1698,6 +1699,7 @@ mqttClient.on("message", (topic, message) => {
  * ================================================================ */
 
 async function verifyRtsp(device, username, password) {
+  console.log(`[VERIFY RTSP] Device: ${device.ip}, User: ${username}, Pass length: ${password.length}`);
   return resolveRtsp(device, username, password);
 }
 
@@ -1906,6 +1908,9 @@ function startLanStream(device, channel, subtype) {
 
     "-q:v",
     "5",
+
+    "-pix_fmt",
+    "yuvj420p",
 
     "-f",
     "mjpeg",
@@ -2151,6 +2156,8 @@ async function handleLanMjpegRequest(req, res) {
       subtypeParam !== null
         ? Number(subtypeParam)
         : Number(camera.subtype ?? 0);
+
+    await ensureProxyForCamera(camera);
 
     const stream = startLanStream(camera, channel, subtype);
 
